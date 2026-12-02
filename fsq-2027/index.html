@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>خطتي 2027</title>
+<meta name="theme-color" content="#0f6b46">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="خطتي 2027">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE everyday study plan
+   IDEA a pocket study planner: one page per week, a year strip on the cover
+   PICTURE the 52-week year strip, filled cells = done, ring = this week
+   COLOUR white ground, deep green ink/fields, warm orange accent for "now"
+   TYPE IBM Plex Sans Arabic throughout, weights for contrast
+   LAYOUT title + year strip band, then this week card, then the full list by month; one column on phone */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0c1712);--ink:light-dark(#10231a,#e8f2ec);--mute:light-dark(#5b6d63,#9db3a6);--green:light-dark(#0f6b46,#3fbf86);--gsoft:light-dark(#e6f3ec,#15291f);--line:light-dark(#d9e5de,#24382d);--now:light-dark(#e8590c,#ff8a47);--nsoft:light-dark(#fff1e8,#2c1c12);--rest:light-dark(#f2f2ee,#1a211d)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.6 "IBM Plex Sans Arabic",system-ui,sans-serif;overflow-x:clip;margin:0}
+.band{padding-block:clamp(24px,4vw,48px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:900px;margin:0 auto}
+.top{background:var(--gsoft)}
+h1{font-size:clamp(30px,6vw,44px);line-height:1.1;margin:0 0 6px;font-weight:700}
+.sub{color:var(--mute);margin:0 0 20px}
+.strip{display:grid;grid-template-columns:repeat(26,minmax(0,1fr));gap:4px;direction:rtl}
+.cell{aspect-ratio:1;border-radius:4px;background:var(--bg);border:1px solid var(--line);cursor:pointer;padding:0}
+.cell.rest{background:var(--rest);border-style:dashed}
+.cell.done{background:var(--green);border-color:var(--green)}
+.cell.cur{outline:3px solid var(--now);outline-offset:1px}
+.legend{display:flex;flex-wrap:wrap;gap:16px;margin-top:12px;color:var(--mute);font-size:14px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-inline-end:6px;vertical-align:-1px;border:1px solid var(--line)}
+.count{font-weight:700;color:var(--ink)}
+.now{border:2px solid var(--now);background:var(--nsoft);border-radius:14px;padding:20px}
+.tag{color:var(--now);font-weight:700;font-size:15px}
+.now h2{font-size:clamp(24px,4.5vw,32px);line-height:1.2;margin:6px 0 4px}
+.dates{color:var(--mute);font-size:15px;white-space:nowrap}
+ul.subs{margin:12px 0 0;padding-inline-start:22px}
+ul.subs li{margin:4px 0}
+.btn{margin-top:16px;font:inherit;font-weight:700;border:0;border-radius:10px;padding:10px 18px;min-height:44px;background:var(--green);color:#fff;cursor:pointer}
+.btn.undo{background:transparent;color:var(--green);border:2px solid var(--green)}
+.nav{display:flex;gap:8px;margin-top:12px}
+.nav button{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:8px;padding:6px 12px;min-height:36px;cursor:pointer}
+h3{font-size:20px;margin:28px 0 8px;color:var(--green)}
+.wk{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px;padding:12px 0;border-bottom:1px solid var(--line);scroll-margin-top:16px}
+.wk.isnow{background:var(--nsoft);border-radius:10px;padding-inline:10px}
+.chk{width:26px;height:26px;margin-top:3px;accent-color:var(--green);cursor:pointer}
+.wk b{font-size:17px}
+.wk .meta{color:var(--mute);font-size:14px}
+.wk .list{color:var(--mute);font-size:15px;margin-top:2px}
+.wk.rest b{color:var(--mute);font-weight:500}
+.wk.done b{text-decoration:line-through;text-decoration-color:var(--green)}
+.note{color:var(--mute);font-size:13px;margin-top:24px}
+@media(max-width:600px){.strip{grid-template-columns:repeat(13,minmax(0,1fr))}}
+</style>
+<style>body{padding-top:env(safe-area-inset-top,0px)}</style>
+</head>
+<body>
+<div dir="rtl">
+<section class="band top"><div class="wrap">
+  <h1>خطتي الأسبوعية 2027</h1>
+  <p class="sub">كل أسبوع موضوع واحد، وتحته المواضيع اللي تذاكرها. خلّصت؟ علّم عليه.</p>
+  <div class="strip" id="strip" aria-label="أسابيع السنة"></div>
+  <div class="legend">
+    <span><i style="background:var(--green);border-color:var(--green)"></i>خلصته</span>
+    <span><i style="outline:2px solid var(--now)"></i>الأسبوع الحالي</span>
+    <span><i style="background:var(--rest);border-style:dashed"></i>أسبوع راحة</span>
+    <span>أنجزت <span class="count" id="count">0</span> من <span class="count" id="total">46</span></span>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <div class="now" id="now"></div>
+  <div class="nav"><button id="prev">› الأسبوع السابق</button><button id="today">هذا الأسبوع</button><button id="next">الأسبوع الجاي ‹</button></div>
+  <div id="all"></div>
+  <p class="note" id="save">الأسابيع تبدأ الجمعة وتنتهي الخميس. أسابيع الراحة تقريبية (رمضان والعيدين والحج).</p>
+</div></section>
+</div>
+
+<script>
+{
+const R = null;
+const W = [
+["أساسيات سلامة الغذاء والمخاطر",["الفرق بين Food Safety و Food Quality","أنواع المخاطر: Biological / Chemical / Physical / Allergens","الفرق بين Hazard و Risk","تقييم الخطر: Severity × Likelihood","المراجع الأساسية: Codex و SFDA"]],
+["Food Microbiology 1: البكتيريا الممرضة",["Salmonella و Campylobacter (الدواجن)","Clostridium perfringens و Bacillus cereus","Staphylococcus aureus","Listeria monocytogenes","مصادر التلوث وطرق السيطرة"]],
+["Food Microbiology 2: النمو والسيطرة",["Temperature Danger Zone","تبريد الأكل بشكل صحيح (Cooling)","Water activity (aw) و pH","Hurdle concept","Spores والسموم اللي ما تتأثر بالحرارة"]],
+["كيمياء الأغذية: القلي والتغطية",["تدهور زيت القلي: Hydrolysis / Oxidation / Polymerization","قياس الزيت TPM / TPC","Maillard reaction و Acrylamide","البقسماط والعجينة (Starch gelatinization)","الرطوبة والتكثف وأثرها على القرمشة"]],
+["البرامج الأساسية PRPs / GHP",["Codex General Principles of Food Hygiene","ISO/TS 22002-1","النظافة الشخصية وغسل اليدين","Pest control","المياه والنفايات والصيانة"]],
+["التنظيف والتعقيم Cleaning & Sanitation",["Detergent مقابل Sanitizer","التركيز والوقت والحرارة","جداول التنظيف","التحقق: ATP و Swabs"]],
+["HACCP 1: الخطوات التمهيدية وتحليل المخاطر",["خطوات Codex الـ 12","فريق HACCP ووصف المنتج","Flow diagram والتحقق منه ميدانيًا","Hazard analysis"]],
+["HACCP 2: نقاط التحكم الحرجة",["تحديد CCP","Critical limits (حرارة الطهي، الحفظ الساخن)","Monitoring: ماذا وكيف ومتى ومن"]],
+["HACCP 3: الإجراءات والتحقق والسجلات",["Correction مقابل Corrective action","Validation مقابل Verification","Records والتوثيق"]],
+R,
+["ISO 22000:2018",["بنية البنود 4 إلى 10","PRP و OPRP و CCP","High level structure","أبرز التغييرات المتوقعة في الإصدار الجديد"]],
+["التدقيق 1: ISO 19011",["مبادئ التدقيق","جمع الأدلة: ملاحظة، مقابلة، سجلات","كتابة Nonconformity","تصنيف Minor / Major / Critical"]],
+["التدقيق 2: البرنامج والتقرير",["Risk-based audit program","تقنيات المقابلة","كتابة تقرير التدقيق"]],
+["تحليل السبب الجذري RCA و CAPA",["5 Whys","Fishbone diagram","خطأ بشري ولا سبب في النظام؟","قياس فعالية CAPA"]],
+["أخذ العينات والفحص الميكروبي",["Sampling plan: n, c, m, M","Indicator organisms: TVC, Enterobacteriaceae, E. coli","قراءة تقرير المختبر و COA"]],
+["الشكاوى والتسمم الغذائي",["التعامل مع شكوى العميل","فترات الحضانة والأعراض","Timeline للحالة","بروتوكول SFDA للتسمم"]],
+["التتبع والاستدعاء Traceability & Recall",["One step back / One step forward","Mock recall","التواصل وقت الأزمة"]],
+["جودة المنتج: المواصفات والتقييم الحسي",["Product specification","تصنيف العيوب","Sensory evaluation","تباين الأوزان: Mean و SD"]],
+["الأنظمة السعودية 1",["نظام الغذاء ولائحته التنفيذية","الفرق بين النظام واللائحة والاشتراطات والمواصفة","مسؤول سلامة الغذاء","اشتراطات البلدية للمطاعم"]],
+R,
+["الأنظمة السعودية 2: البطاقة والمسببات الحساسية",["البطاقة الغذائية (GSO 9)","الادعاءات الغذائية والصحية","إعلان المسببات الحساسية","المضافات واشتراطات الحلال"]],
+["إدارة المسببات الحساسية Allergen Management",["تقييم المخاطر في المطبخ","منع Cross-contact","التحقق من التنظيف","تدريب الموظفين والملصقات"]],
+["FSSC 22000 v7",["بنية المخطط و GFSI","المتطلبات الإضافية","عملية الاعتماد والتدقيق غير المعلن"]],
+["BRCGS Food Safety",["بنية المعيار","Fundamental clauses","مقارنته مع FSSC 22000"]],
+["Food Processing 1: الحرارة والتبريد",["D-value و z-value و F-value","البسترة والطهي","التبريد والتجميد","Cook-chill"]],
+["Food Processing 2: التصميم الصحي والأجسام الغريبة",["Hygienic design","Zoning: Low risk / High risk","الصيانة الوقائية","Metal detector والتحقق منه"]],
+R,
+["Environmental Monitoring",["Zones 1 إلى 4","مراقبة Listeria","تفسير النتائج والتعامل مع الإيجابي"]],
+["مدة الصلاحية والتغليف Shelf Life & Packaging",["دراسة الصلاحية: ميكروبية وحسية وكيميائية","Accelerated testing وحدوده","MAP وظروف التخزين"]],
+["جودة الموردين 1: الاعتماد",["تصنيف الموردين حسب الخطورة","معايير اعتماد المورد","تدقيق المورد","مواصفات المواد الخام"]],
+["جودة الموردين 2: الاستلام وسلسلة التبريد",["خطة فحص الاستلام","مراجعة COA","Cold chain","مؤشرات أداء المورد"]],
+["Excel للجودة",["تنظيف البيانات","Pivot tables","KPIs","Pareto وتحليل الاتجاه"]],
+["أدوات الجودة السبع 7 QC Tools",["Check sheet و Histogram","Pareto و Fishbone","Scatter diagram و Flowchart"]],
+["التحكم الإحصائي SPC",["Control charts: X̄-R و p-chart","Common cause مقابل Special cause","Process capability (مقدمة)"]],
+R,
+["الغش الغذائي والدفاع الغذائي",["Food Fraud و VACCP","Food Defense و TACCP","تقييم الثغرات في سلسلة الإمداد"]],
+["ISO 9001:2026 الأساسيات",["Process approach","Risks & Opportunities","Management review","Quality culture"]],
+["التحسين المستمر",["PDCA","A3 problem solving","مقدمة DMAIC و Lean"]],
+["ثقافة سلامة الغذاء والتدريب",["Food Safety Culture وقياسها","تحديد الاحتياج التدريبي TNA","تقييم فعالية التدريب","التأثير في الموظفين"]],
+["التوثيق والتحكم بالوثائق",["SOPs و Work instructions","النماذج والسجلات","Document control"]],
+R,
+["التفكير المبني على المخاطر",["Risk assessment","FMEA مبسط","Risk register"]],
+["سلامة الغذاء في المطاعم والتوصيل",["الطهي والحفظ الساخن والبارد","Cook-chill وإعادة التسخين","التوصيل وزمن الوصول","البوفيهات والمناسبات"]],
+["نظام الإدارة 1: الأساس",["Scope والسياسة","الأهداف","Process map","الأدوار والمسؤوليات"]],
+["نظام الإدارة 2: المراجعة والتحسين",["Internal audit للنظام","Management review: المدخلات والمخرجات","Continual improvement"]],
+["إدارة الأزمات",["أنواع الأزمات الغذائية","فريق الأزمة","التواصل مع الجهات والعملاء"]],
+["المخاطر الكيميائية والملوثات",["Mycotoxins","Pesticide residues","Heavy metals","المضافات والحدود المسموحة"]],
+R,
+["مراجعة 1",["Microbiology","HACCP","ISO 22000"]],
+["مراجعة 2",["التدقيق و CAPA","الأنظمة السعودية","Allergens و Traceability"]],
+["مراجعة 3",["Food Processing","الموردين","أدوات الجودة و SPC"]],
+["ختام السنة",["وش تعلمت هذي السنة","المواضيع اللي تحتاج تقوية","تحديث CV","أهداف 2028"]]
+];
+const AR=["يناير","فبراير","مارس","أبريل","مايو","يونيو","يوليو","أغسطس","سبتمبر","أكتوبر","نوفمبر","ديسمبر"];
+const start=Date.UTC(2027,0,1),DAY=864e5;
+const weeks=W.map((w,i)=>{const s=new Date(start+i*7*DAY);const e=new Date(i===51?Date.UTC(2027,11,31):start+(i*7+6)*DAY);return{n:i+1,rest:!w,t:w?w[0]:"أسبوع راحة",subs:w?w[1]:["راحة أو تعويض أي أسبوع فاتك"],s,e}});
+const fmt=d=>d.getUTCDate()+" "+AR[d.getUTCMonth()];
+const esc=x=>String(x).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let done=new Set();
+try{JSON.parse(localStorage.getItem("fsq2027done")||"[]").forEach(n=>done.add(n))}catch(e){}
+function curIdx(){const now=Date.now();if(now<start)return 0;const i=Math.floor((now-start)/(7*DAY));return Math.min(i,51)}
+const today=curIdx();let shown=today;
+const learn=weeks.filter(w=>!w.rest).length;
+document.getElementById("total").textContent=learn;
+function render(){
+  document.getElementById("strip").innerHTML=weeks.map((w,i)=>`<button class="cell${w.rest?" rest":""}${done.has(w.n)?" done":""}${i===today?" cur":""}" data-i="${i}" title="الأسبوع ${w.n}: ${esc(w.t)}" aria-label="الأسبوع ${w.n}"></button>`).join("");
+  document.getElementById("count").textContent=weeks.filter(w=>!w.rest&&done.has(w.n)).length;
+  const w=weeks[shown];const isd=done.has(w.n);
+  const lead=shown===today?(Date.now()<start?"أول أسبوع (يبدأ 1 يناير)":"هذا الأسبوع"):"الأسبوع "+w.n;
+  document.getElementById("now").innerHTML=`<div class="tag">${lead}</div><h2>${esc(w.t)}</h2><div class="dates">الأسبوع ${w.n} · ${fmt(w.s)} إلى ${fmt(w.e)}</div><ul class="subs">${w.subs.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>${w.rest?"":`<button class="btn${isd?" undo":""}" id="mark">${isd?"✓ خلصته (إلغاء)":"خلصت هذا الأسبوع"}</button>`}`;
+  let html="",m=-1;
+  weeks.forEach((w,i)=>{const mm=w.s.getUTCMonth();if(mm!==m){m=mm;html+=`<h3>${AR[mm]}</h3>`}
+    html+=`<div class="wk${w.rest?" rest":""}${done.has(w.n)?" done":""}${i===today?" isnow":""}" id="w${w.n}">${w.rest?`<span style="width:26px"></span>`:`<input type="checkbox" class="chk" id="c${w.n}" data-n="${w.n}"${done.has(w.n)?" checked":""} aria-label="خلصت الأسبوع ${w.n}">`}<div><b>${esc(w.t)}</b> <span class="meta">· الأسبوع ${w.n} · ${fmt(w.s)} إلى ${fmt(w.e)}</span><div class="list">${w.subs.map(esc).join("، ")}</div></div></div>`});
+  document.getElementById("all").innerHTML=html;
+}
+async function save(){
+  const arr=[...done];
+  try{localStorage.setItem("fsq2027done",JSON.stringify(arr))}catch(e){}
+}
+function toggle(n){done.has(n)?done.delete(n):done.add(n);render();save()}
+document.addEventListener("click",e=>{
+  const c=e.target.closest(".cell");if(c){shown=+c.dataset.i;render();document.getElementById("now").scrollIntoView({behavior:"smooth",block:"start"});return}
+  if(e.target.id==="mark"){toggle(weeks[shown].n);return}
+  if(e.target.id==="prev"){shown=Math.max(0,shown-1);render()}
+  if(e.target.id==="next"){shown=Math.min(51,shown+1);render()}
+  if(e.target.id==="today"){shown=today;render()}
+});
+document.addEventListener("change",e=>{if(e.target.classList.contains("chk"))toggle(+e.target.dataset.n)});
+render();
+if("serviceWorker" in navigator){try{navigator.serviceWorker.register("sw.js").catch(function(){})}catch(e){}}
+}
+</script>
+
+</body>
+</html>
