@@ -294,6 +294,11 @@ textarea.copy-box{direction:rtl;text-align:right;font-family:inherit;font-size:.
 .game-panel .btn-row{justify-content:center}
 .game-x{position:absolute;top:10px;inset-inline-end:10px;background:rgba(255,255,255,.22);color:#fff}
 
+/* ===================== Device sync ===================== */
+.steps{margin:8px 0;padding-inline-start:22px;display:grid;gap:6px;font-size:.9rem}
+.join-msg{margin:6px 0 4px;line-height:1.7}
+.nw{white-space:nowrap}
+
 /* ===================== Footer ===================== */
 .foot{margin:18px 4px 6px;text-align:center;color:var(--muted);font-size:.8rem;display:grid;gap:4px}
 
@@ -368,6 +373,7 @@ textarea.copy-box{direction:rtl;text-align:right;font-family:inherit;font-size:.
   <section id="dash" class="card" hidden></section>
   <section id="stats" class="card"></section>
   <section id="gameCard" class="card"></section>
+  <section id="syncCard" class="card"></section>
   <section id="backup" class="card"></section>
   <section id="past" class="card"></section>
 
@@ -401,7 +407,7 @@ textarea.copy-box{direction:rtl;text-align:right;font-family:inherit;font-size:.
    Single file app: HTML + CSS + vanilla JS. Data stays on this device.
    Sections: 0 helpers · 1 constants · 2 validation · 3 state & storage
    4 scoring · 5 UI primitives · 6 rendering · 7 actions · 8 accounts
-   9 editors · 10 settings & theme · 11 game · 12 backup · 13 boot
+   9 editors · 10 settings & theme · 11 game · 12 backup · 13 device sync · 14 boot
    ===================================================================== */
 
 /* ===================== 0. Helpers ===================== */
@@ -687,10 +693,13 @@ function load() {
   }
   try { P = cleanPrefs(JSON.parse(lsGet(PKEY) || 'null')); } catch (_) { P = defaultPrefs(); }
   if (!acctById(P.cur)) P.cur = 'a1';
+  lastSaved = JSON.stringify(S);
 }
+/** Write locally, then hand the change to device sync (no-op when this device isn't linked). */
 function save() {
-  if (!storageOK || holdSave) return;
-  saveFailed = !lsSet(KEY, JSON.stringify(S));
+  const json = JSON.stringify(S);
+  if (storageOK && !holdSave) saveFailed = !lsSet(KEY, json);
+  queueChange(json);
   renderStatus();
 }
 function savePrefs() { if (storageOK) lsSet(PKEY, JSON.stringify(P)); }
@@ -706,17 +715,17 @@ function cellOf(acc, wk, tid, d) {
   const r = w && w['t' + tid];
   return r ? r[d] : 0;
 }
-/** Set one cell (0 not done · 1 pending · 2 approved); empty rows/weeks are removed. */
-function setCell(acc, wk, tid, d, v) {
-  const a = S.aw[acc] || (S.aw[acc] = {});
+/** Set one cell (0 not done · 1 pending · 2 approved) in state `s`; empty rows/weeks are removed. */
+function setCellIn(s, acc, wk, tk, d, v) {
+  const a = s.aw[acc] || (s.aw[acc] = {});
   const w = a[wk] || (a[wk] = {});
-  const k = 't' + tid;
-  const r = w[k] || (w[k] = [0, 0, 0, 0, 0, 0, 0]);
+  const r = w[tk] || (w[tk] = [0, 0, 0, 0, 0, 0, 0]);
   r[d] = v;
-  if (!r.some(Boolean)) delete w[k];
+  if (!r.some(Boolean)) delete w[tk];
   if (!Object.keys(w).length) delete a[wk];
-  if (!Object.keys(a).length) delete S.aw[acc];
+  if (!Object.keys(a).length) delete s.aw[acc];
 }
+const setCell = (acc, wk, tid, d, v) => setCellIn(S, acc, wk, 't' + tid, d, v);
 
 const baseMax = () => sum(S.tasks.map((t) => t.pts * activeDays(t)));
 /** sum(pts × active days) + bonus (0 when there is nothing to do). */
@@ -846,6 +855,7 @@ function hideToast() {
 const modals = [];
 /** Accessible modal (role=dialog, aria-modal, focus trap, Esc). `title` is plain text. */
 function openModal({ title, html, onMount, onClose }) {
+  hideToast();
   const ov = document.createElement('div');
   const tid = uid('mt');
   ov.className = 'modal-ov';
@@ -1058,6 +1068,7 @@ function renderAll() {
   document.body.classList.toggle('is-sup', role === 'sup');
   renderHeader(); renderGrade(); renderLevels(); renderDays(); renderTasksAdmin();
   renderShop(); renderLinks(); renderDash(); renderStats(); renderGameCard(); renderPast();
+  renderSync();
   if (backupRenderedFor !== role) renderBackup();
   restoreFocus(fk);
 }
@@ -1101,7 +1112,10 @@ function renderStatus() {
   if (!storageOK) msg = '⚠️ الحفظ غير متاح في هذا المتصفح (وضع التصفح الخاص؟) — التغييرات مؤقتة وتضيع عند الإغلاق. نزّل نسخة احتياطية.';
   else if (holdSave) msg = `⚠️ ${loadNote} الحفظ متوقف لحماية البيانات.`;
   else if (saveFailed) msg = '⚠️ المساحة ممتلئة — آخر تغيير لم يُحفظ. احذف بعض الصور ثم حاول مرة ثانية.';
-  else { warn = false; if (loadNote) msg += ` · ${loadNote}`; }
+  else {
+    [msg, warn] = sync ? syncLine() : [msg, false];
+    if (loadNote) msg += ` · ${loadNote}`;
+  }
   el.textContent = msg;
   el.classList.toggle('warn', warn);
   el.setAttribute('role', warn ? 'alert' : 'status');
@@ -1354,17 +1368,19 @@ function renderPast() {
 
 /* ===================== 7. Actions ===================== */
 const snapshot = () => JSON.stringify(S);
-function restoreSnapshot(snap) {
-  S = JSON.parse(snap);
+/** Undo one action: put back only the paths it changed (newer changes from other devices stay). */
+function revertTo(before, after) {
+  applyPaths(S, diffPaths(JSON.parse(after), JSON.parse(before)));
   if (!acctById(P.cur)) P.cur = 'a1';
   save(); savePrefs(); renderAll();
 }
-/** Config change with one-tap undo (whole-state snapshot). */
+/** Config change with one-tap undo. */
 function withUndo(msg, change) {
-  const snap = snapshot();
+  const before = snapshot();
   change();
+  const after = snapshot();
   save(); renderAll();
-  toast(saveFailed ? '⚠️ المساحة ممتلئة — لم يُحفظ التغيير' : msg, () => restoreSnapshot(snap));
+  toast(saveFailed ? '⚠️ المساحة ممتلئة — لم يُحفظ التغيير' : msg, () => revertTo(before, after));
 }
 
 /* --- celebrations: grade went up, or every task of today just got approved --- */
@@ -1655,15 +1671,16 @@ function switchAccount(id) {
 function deleteAccount(id) {
   const a = acctById(id);
   if (!a || id === 'a1' || role !== 'sup') return;
-  const snap = snapshot(), prevCur = P.cur, best = P.best[id];
+  const before = snapshot(), prevCur = P.cur, best = P.best[id];
   S.accts = S.accts.filter((x) => x.id !== id);
   for (const x of S.accts) if (x.links) { x.links = x.links.filter((l) => l !== id); if (!x.links.length) delete x.links; }
   delete S.aw[id];
   for (const [cid, c] of Object.entries(S.claims)) if (c.acc === id) delete S.claims[cid];
   delete P.best[id];
   if (P.cur === id) P.cur = 'a1';
+  const after = snapshot();
   save(); savePrefs(); renderAll();
-  toast(`🗑️ حُذف حساب «${a.name}»`, () => { P.cur = prevCur; if (best !== undefined) P.best[id] = best; restoreSnapshot(snap); });
+  toast(`🗑️ حُذف حساب «${a.name}»`, () => { P.cur = prevCur; if (best !== undefined) P.best[id] = best; revertTo(before, after); });
 }
 function openAccountForm(acc, after) {
   const isNew = !acc;
@@ -1831,7 +1848,7 @@ function importTransfer(btn, box) {
   twoTap(btn, 'اضغط مرة ثانية للاستبدال', apply);
 }
 function applyTransfer(r, target) {
-  const snap = snapshot();
+  const before = snapshot();
   let a = target && acctById(target.id);
   if (a) {
     for (const [cid, c] of Object.entries(S.claims)) if (c.acc === a.id) delete S.claims[cid];
@@ -1843,8 +1860,9 @@ function applyTransfer(r, target) {
   }
   if (Object.keys(r.aw).length) S.aw[a.id] = r.aw; else delete S.aw[a.id];
   for (const c of r.claims) S.claims[uid('c')] = { acc: a.id, ...c };
+  const after = snapshot();
   save(); renderAll();
-  toast(`📥 تم استيراد «${r.name}»${r.dropped ? ` — تجاهلنا ${r.dropped} مهمة غير موجودة هنا` : ''}`, () => restoreSnapshot(snap));
+  toast(`📥 تم استيراد «${r.name}»${r.dropped ? ` — تجاهلنا ${r.dropped} سجل لمهام غير موجودة هنا` : ''}`, () => revertTo(before, after));
 }
 
 /* ===================== 9. Editors: tasks, shop items, badge images ===================== */
@@ -2521,6 +2539,7 @@ function doRestore() {
   if (role !== 'sup' || !pendingRestore) return;
   const { s, pref } = pendingRestore;
   pendingRestore = null;
+  if (sync) { Object.assign(outbox, diffPaths(S, s)); persistSync(); }
   if (storageOK) {
     const ok = lsSet(KEY, JSON.stringify(s));
     if (!ok) { bkState = { err: true, msg: '❌ ما قدرت أحفظ النسخة (المساحة؟) — بياناتك الحالية لم تتغير.' }; drawBkMsg(); return; }
@@ -2529,13 +2548,487 @@ function doRestore() {
     return;
   }
   S = s;
+  lastSaved = JSON.stringify(S);
+  flushSoon();
   if (pref) P = pref;
   if (!acctById(P.cur)) P.cur = 'a1';
   bkState = { err: false, msg: '✓ تمت الاستعادة (مؤقتًا — الحفظ غير متاح في هذا المتصفح).' };
   applyPrefs(); renderAll(); renderBackup();
 }
 
-/* ===================== 13. Boot ===================== */
+/* ===================== 13. Device sync (Firebase Realtime Database: REST + live stream) =====================
+   Remote layout under families/<code>/ :  cfg/<key> · accts · aw/<acc>/<week>/<tN>/<day> · claims/<id>
+   save() turns each local change into leaf paths (diffPaths), queues them in an outbox that is also kept in
+   localStorage, and sends them as one PATCH. A live EventSource stream brings the other devices' changes back.
+   The family code is the secret: anyone holding the pairing link can read and change the family's data. */
+const SKEY = 'weekly-grades-sync';
+const CFG_KEYS = ['tasks', 'bonus', 'rewards', 'extras', 'lvImg', 'cardImg', 'gameLock', 'pin', 'nid', 'xid'];
+const RX_HOST = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.(firebaseio\.com|firebasedatabase\.app)$/;
+const RX_FID = /^[A-Za-z0-9]{24,40}$/;
+const RX_PATH = /^(cfg\/(tasks|bonus|rewards|extras|lvImg|cardImg|gameLock|pin|nid|xid)|accts|aw\/a[0-9a-z]{1,20}\/\d{4}-\d{2}-\d{2}\/t\d{1,9}\/[0-6]|claims\/c[0-9a-z]{1,24})$/;
+const SYNC_RULES = JSON.stringify({ rules: { families: { $fid: { '.read': '$fid.matches(/^[A-Za-z0-9]{24,40}$/)', '.write': '$fid.matches(/^[A-Za-z0-9]{24,40}$/)' } } } }, null, 2);
+const SYNC_TEXT = {
+  connecting: ['⏳ جاري الاتصال بالأجهزة المربوطة…', false, 'جاري الاتصال'],
+  live: ['🔄 مربوط — أي تغيير يوصل للأجهزة الثانية فورًا', false, 'مربوط ✓'],
+  offline: ['📴 بدون اتصال — التغييرات محفوظة هنا وتنرسل أول ما يرجع الإنترنت', true, 'بدون اتصال'],
+  denied: ['⚠️ قاعدة البيانات رفضت الوصول — راجع القواعد (Rules) في Firebase', true, 'مرفوض'],
+  missing: ['⚠️ ما لقينا بيانات العائلة على قاعدة البيانات', true, 'غير موجود'],
+};
+let sync = null;          // { host, fid } while this device is linked to a family
+let outbox = {};          // path → value not yet confirmed by the server
+let remoteTree = null;    // latest copy of the family data from the stream
+let syncState = 'off';    // off · connecting · live · offline · denied · missing
+let lastSaved = '';       // JSON of S at the last save: the base for the next diff
+let stream = null, flushTimer = 0, retryTimer = 0, retryDelay = 3000, flushing = false, hiddenAt = 0, syncCardKey = '';
+
+/* --- state ⇄ paths --- */
+const copy = (v) => (v === null || typeof v !== 'object' ? v : JSON.parse(JSON.stringify(v)));
+/** JSON with sorted keys, so equal data always compares equal. */
+function stable(v) {
+  if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`;
+  if (isObj(v)) return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable(v[k])}`).join(',')}}`;
+  return JSON.stringify(v === undefined ? null : v);
+}
+const keysOf = (...objs) => [...new Set(objs.flatMap((o) => Object.keys(o || {})))];
+/** Leaf-level changes that turn state `a` into state `b`: { path: value | null }. */
+function diffPaths(a, b) {
+  const up = {};
+  for (const k of CFG_KEYS) if (stable(a[k]) !== stable(b[k])) up[`cfg/${k}`] = b[k] === undefined ? null : copy(b[k]);
+  if (stable(a.accts) !== stable(b.accts)) up.accts = copy(b.accts);
+  for (const acc of keysOf(a.aw, b.aw)) {
+    const wa = a.aw[acc] || {}, wb = b.aw[acc] || {};
+    for (const wk of keysOf(wa, wb)) {
+      const ra = wa[wk] || {}, rb = wb[wk] || {};
+      for (const tk of keysOf(ra, rb)) {
+        for (let d = 0; d < 7; d++) {
+          const x = (ra[tk] || [])[d] || 0, y = (rb[tk] || [])[d] || 0;
+          if (x !== y) up[`aw/${acc}/${wk}/${tk}/${d}`] = y || null;
+        }
+      }
+    }
+  }
+  for (const id of keysOf(a.claims, b.claims)) if (stable(a.claims[id]) !== stable(b.claims[id])) up[`claims/${id}`] = copy(b.claims[id] || null);
+  return up;
+}
+/** Write paths (from diffPaths or the outbox) into a state object. */
+function applyPaths(s, up) {
+  const D = defaultState();
+  for (const [p, v] of Object.entries(up)) {
+    const [head, a, b, c, d] = p.split('/');
+    if (head === 'cfg') s[a] = v === null ? D[a] : copy(v);
+    else if (head === 'accts') s.accts = copy(v) || [];
+    else if (head === 'claims') { if (v) s.claims[a] = copy(v); else delete s.claims[a]; }
+    else if (head === 'aw') setCellIn(s, a, b, c, Number(d), v || 0);
+  }
+  return s;
+}
+/** Full upload: day rows become { day: state } maps so single days can change independently. */
+function toRemote(s) {
+  const cfg = {}, aw = {};
+  for (const k of CFG_KEYS) cfg[k] = s[k];
+  for (const [acc, weeks] of Object.entries(s.aw)) {
+    for (const [wk, rows] of Object.entries(weeks)) {
+      for (const [tk, r] of Object.entries(rows)) {
+        const days = {};
+        r.forEach((v, d) => { if (v) days[d] = v; });
+        ((aw[acc] || (aw[acc] = {}))[wk] || (aw[acc][wk] = {}))[tk] = days;
+      }
+    }
+  }
+  return { cfg, accts: s.accts, aw, claims: s.claims };
+}
+/** Firebase drops empty containers and turns dense integer-keyed objects into arrays (with holes): undo both. */
+const listOf = (v) => (Array.isArray(v) ? v : isObj(v) ? Object.keys(v).sort((x, y) => x - y).map((k) => v[k]) : []).filter((x) => x !== null && x !== undefined);
+function rowOf(v) {
+  const r = [0, 0, 0, 0, 0, 0, 0];
+  if (isObj(v) || Array.isArray(v)) for (const [k, x] of Object.entries(v)) { const d = Number(k); if (d >= 0 && d < 7 && (x === 1 || x === 2)) r[d] = x; }
+  return r;
+}
+function fromRemote(t) {
+  const c = isObj(t.cfg) ? t.cfg : {};
+  const raw = { accts: listOf(t.accts), aw: {}, claims: isObj(t.claims) ? t.claims : {} };
+  for (const k of CFG_KEYS) if (c[k] !== undefined) raw[k] = c[k];
+  raw.tasks = listOf(c.tasks).map((x) => (isObj(x) && x.days !== undefined ? { ...x, days: listOf(x.days) } : x));
+  raw.extras = listOf(c.extras);
+  for (const a of raw.accts) if (isObj(a) && a.links !== undefined) a.links = listOf(a.links);
+  for (const [acc, weeks] of Object.entries(isObj(t.aw) ? t.aw : {})) {
+    for (const [wk, rows] of Object.entries(isObj(weeks) ? weeks : {})) {
+      for (const [tk, row] of Object.entries(isObj(rows) ? rows : {})) {
+        const r = rowOf(row);
+        if (r.some(Boolean)) ((raw.aw[acc] || (raw.aw[acc] = {}))[wk] || (raw.aw[acc][wk] = {}))[tk] = r;
+      }
+    }
+  }
+  return cleanState(raw).s;
+}
+function putAt(tree, path, data) {
+  const parts = path.split('/').filter(Boolean);
+  if (!parts.length) return data;
+  const root = isObj(tree) || Array.isArray(tree) ? tree : {};
+  let node = root;
+  for (const k of parts.slice(0, -1)) { if (!isObj(node[k]) && !Array.isArray(node[k])) node[k] = {}; node = node[k]; }
+  const last = parts[parts.length - 1];
+  if (data === null) delete node[last]; else node[last] = data;
+  return root;
+}
+function patchAt(tree, path, data) {
+  let t = tree;
+  for (const [k, v] of Object.entries(isObj(data) ? data : {})) t = putAt(t, `${path}/${k}`, v);
+  return t;
+}
+
+/* --- joining a family that already has data: keep the family's data and add what only this device has --- */
+function mergeItems(list, mine, counter, s, limit) {
+  const map = {};
+  for (const it of mine) {
+    let t = list.find((x) => x.id === it.id && x.text === it.text) || list.find((x) => x.text === it.text);
+    if (!t && list.length < limit) { t = { ...copy(it), id: s[counter]++ }; list.push(t); }
+    if (t) map[it.id] = t.id;
+  }
+  return map;
+}
+function mergeStates(family, mine) {
+  const s = copy(family), D = defaultState(), amap = {};
+  const tmap = mergeItems(s.tasks, mine.tasks, 'nid', s, LIMITS.tasks);
+  mergeItems(s.extras, mine.extras, 'xid', s, LIMITS.extras);
+  for (const g of GK) {
+    if (s.rewards[g] === D.rewards[g]) s.rewards[g] = mine.rewards[g];
+    if (!s.lvImg[g] && mine.lvImg[g]) s.lvImg[g] = mine.lvImg[g];
+  }
+  if (s.bonus === D.bonus) s.bonus = mine.bonus;
+  s.gameLock = s.gameLock || mine.gameLock;
+  s.pin = s.pin || mine.pin;
+  s.cardImg = s.cardImg || mine.cardImg;
+  for (const a of mine.accts) {
+    let t = s.accts.find((x) => x.id === a.id && (x.name === a.name || x.name === A1.name || a.name === A1.name)) || s.accts.find((x) => x.name === a.name);
+    if (t) {
+      if (t.name === A1.name && a.name !== A1.name && !s.accts.some((x) => x.name === a.name)) { t.name = a.name; t.icon = a.icon; }
+      if (!t.pin && a.pin) t.pin = a.pin;
+    } else if (s.accts.length < LIMITS.accts) {
+      t = { id: s.accts.some((x) => x.id === a.id) ? uid('a') : a.id, name: a.name, icon: a.icon, ...(a.pin ? { pin: a.pin } : {}) };
+      s.accts.push(t);
+    } else continue;
+    if (a.supLinked) t.supLinked = true;
+    amap[a.id] = t.id;
+  }
+  for (const a of mine.accts) {
+    for (const l of a.links || []) {
+      const x = s.accts.find((q) => q.id === amap[a.id]), y = amap[l];
+      if (x && y && x.id !== y) x.links = [...new Set([...(x.links || []), y])];
+    }
+  }
+  for (const [acc, weeks] of Object.entries(mine.aw)) {
+    if (!amap[acc]) continue;
+    for (const [wk, rows] of Object.entries(weeks)) {
+      for (const [tk, r] of Object.entries(rows)) {
+        const tid = tmap[tk.slice(1)];
+        if (tid === undefined) continue;
+        r.forEach((v, d) => {
+          const cur = ((s.aw[amap[acc]] || {})[wk] || {})[`t${tid}`];
+          if (v > ((cur || [])[d] || 0)) setCellIn(s, amap[acc], wk, `t${tid}`, d, v);
+        });
+      }
+    }
+  }
+  for (const [id, c] of Object.entries(mine.claims)) if (amap[c.acc] && !s.claims[id]) s.claims[id] = { ...copy(c), acc: amap[c.acc] };
+  return { s: cleanState(s).s, amap };
+}
+
+/* --- outbox → server --- */
+function persistSync() {
+  if (!storageOK) return;
+  if (sync) lsSet(SKEY, JSON.stringify({ host: sync.host, fid: sync.fid, outbox }));
+  else { try { localStorage.removeItem(SKEY); } catch (_) { /* storage blocked */ } }
+}
+function loadSync() {
+  sync = null; outbox = {};
+  try {
+    const o = JSON.parse(lsGet(SKEY) || 'null');
+    if (!isObj(o) || typeof o.host !== 'string' || !RX_HOST.test(o.host) || typeof o.fid !== 'string' || !RX_FID.test(o.fid)) return;
+    sync = { host: o.host, fid: o.fid };
+    if (isObj(o.outbox)) for (const [p, v] of Object.entries(o.outbox)) if (RX_PATH.test(p)) outbox[p] = v;
+  } catch (_) { /* a broken record just means "not linked" */ }
+}
+/** Called by save(): queue what changed since the last save. */
+function queueChange(json) {
+  const prev = lastSaved;
+  lastSaved = json;
+  if (!sync || !prev || prev === json) return;
+  const up = diffPaths(JSON.parse(prev), S);
+  if (!Object.keys(up).length) return;
+  Object.assign(outbox, up);
+  persistSync();
+  flushSoon();
+}
+const famURL = (q = '') => `https://${sync.host}/families/${sync.fid}.json${q}`;
+function flushSoon() { clearTimeout(flushTimer); flushTimer = setTimeout(flush, 250); }
+async function flush() {
+  if (!sync || flushing || syncState !== 'live' || !Object.keys(outbox).length) return;
+  flushing = true;
+  const batch = copy(outbox);
+  try {
+    const res = await fetch(famURL('?print=silent'), { method: 'PATCH', body: JSON.stringify(batch) });
+    if (res.status === 401 || res.status === 403) { stopStream(); syncState = 'denied'; return; }
+    if (!res.ok) throw new Error(String(res.status));
+    for (const [p, v] of Object.entries(batch)) if (stable(outbox[p]) === stable(v)) delete outbox[p];
+    persistSync();
+  } catch (_) {
+    stopStream();
+    syncState = 'offline';
+    scheduleRetry();
+  } finally {
+    flushing = false;
+    renderStatus(); renderSync();
+    if (sync && syncState === 'live' && Object.keys(outbox).length) flushSoon();
+  }
+}
+
+/* --- server → this device (live stream) --- */
+function setSyncState(st) { syncState = st; renderStatus(); renderSync(); }
+function stopStream() { clearTimeout(retryTimer); if (stream) { stream.close(); stream = null; } }
+function scheduleRetry() { clearTimeout(retryTimer); retryTimer = setTimeout(startStream, retryDelay); retryDelay = Math.min(60000, retryDelay * 2); }
+function startStream() {
+  stopStream();
+  if (!sync) return;
+  setSyncState('connecting');
+  const es = new EventSource(famURL());
+  stream = es;
+  const onData = (kind) => (e) => {
+    if (stream !== es) return;
+    let msg;
+    try { msg = JSON.parse(e.data); } catch (_) { return; }
+    if (!isObj(msg) || typeof msg.path !== 'string') return;
+    remoteTree = kind === 'put' ? putAt(remoteTree, msg.path, msg.data) : patchAt(remoteTree, msg.path, msg.data);
+    retryDelay = 3000;
+    applyRemote();
+  };
+  es.addEventListener('put', onData('put'));
+  es.addEventListener('patch', onData('patch'));
+  const deny = () => { if (stream === es) { stopStream(); setSyncState('denied'); } };
+  es.addEventListener('cancel', deny);
+  es.addEventListener('auth_revoked', deny);
+  es.onerror = () => {
+    if (stream !== es) return;
+    if (es.readyState !== EventSource.CLOSED) { setSyncState('offline'); return; } // the browser retries by itself
+    stream = null;
+    if (!sync) return;
+    fetch(famURL('?shallow=true'))
+      .then((r) => (r.status === 401 || r.status === 403 ? setSyncState('denied') : (setSyncState('offline'), scheduleRetry())))
+      .catch(() => { setSyncState('offline'); scheduleRetry(); });
+  };
+}
+const totalPending = () => sum(S.accts.map((a) => pendingOf(a.id)));
+const approvedOf = (acc) => sum(Object.values(S.aw[acc] || {}).flatMap((w) => Object.values(w).map((r) => r.filter((x) => x === 2).length)));
+/** New family data arrived: family data + this device's unsent changes becomes the state on screen. */
+function applyRemote() {
+  const t = remoteTree;
+  if (!isObj(t) || (!t.cfg && !t.accts)) { setSyncState('missing'); return; }
+  let s;
+  try { s = fromRemote(t); } catch (_) { return; }
+  const before = beforeChange(), pend = totalPending(), mine = approvedOf(P.cur);
+  S = applyPaths(s, outbox);
+  lastSaved = JSON.stringify(S);
+  if (storageOK && !holdSave) saveFailed = !lsSet(KEY, lastSaved);
+  if (!acctById(P.cur)) { P.cur = 'a1'; savePrefs(); }
+  syncState = 'live';
+  renderAll();
+  celebrate(before);
+  if (role === 'sup' && totalPending() > pend) toast(`⏳ وصل جديد بانتظار اعتمادك (${totalPending()})`);
+  else if (role === 'kid' && approvedOf(P.cur) > mine) toast('✓ المشرف اعتمد مهامك — زادت نقاطك!');
+  flushSoon();
+}
+
+/* --- create / join / leave --- */
+function hostOf(input) {
+  const t = String(input || '').trim();
+  try {
+    const u = new URL(/^https?:\/\//i.test(t) ? t : `https://${t}`), h = u.hostname.toLowerCase();
+    return u.protocol === 'https:' && RX_HOST.test(h) ? h : null;
+  } catch (_) { return null; }
+}
+function parseJoin(text) {
+  const m = String(text || '').trim().match(/([A-Za-z0-9]{24,40})@([a-z0-9.-]+)\/?$/i);
+  const host = m && m[2].toLowerCase();
+  return m && RX_FID.test(m[1]) && RX_HOST.test(host) ? { fid: m[1], host } : null;
+}
+function randomId(n) {
+  const ch = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  return Array.from(crypto.getRandomValues(new Uint8Array(n)), (x) => ch[x % ch.length]).join('');
+}
+const pairLink = () => `${location.href.split('#')[0]}#join=${sync.fid}@${sync.host}`;
+function linkTo(host, fid, pending) {
+  sync = { host, fid };
+  outbox = pending;
+  remoteTree = null;
+  lastSaved = JSON.stringify(S);
+  persistSync();
+  startStream();
+  renderAll();
+}
+function syncMsg(text, err) { const el = $('#syncMsg'); if (el) { el.className = `msg${err ? ' err' : ''}`; el.textContent = text; } }
+async function createFamily(btn) {
+  const host = hostOf($('#syncUrl').value);
+  if (!host) { syncMsg('الصق رابط قاعدة البيانات من Firebase (ينتهي بـ firebasedatabase.app أو firebaseio.com).', true); return; }
+  btn.disabled = true;
+  syncMsg('⏳ جاري الإنشاء…');
+  const fid = randomId(28);
+  try {
+    const res = await fetch(`https://${host}/families/${fid}.json?print=silent`, { method: 'PUT', body: JSON.stringify(toRemote(S)) });
+    if (res.status === 401 || res.status === 403) throw new Error('denied');
+    if (!res.ok) throw new Error('http');
+  } catch (e) {
+    btn.disabled = false;
+    syncMsg(e.message === 'denied' ? '❌ قاعدة البيانات رفضت الكتابة — تأكد إنك لصقت القواعد وضغطت Publish.' : '❌ ما قدرت أوصل لقاعدة البيانات — تأكد من الرابط والإنترنت.', true);
+    return;
+  }
+  linkTo(host, fid, {});
+  showPairing();
+}
+function showPairing() {
+  const link = pairLink();
+  openModal({
+    title: '📤 رابط ربط جهاز آخر',
+    html: `<p>افتح هذا الرابط على الجهاز الثاني (أرسله له بالواتساب أو AirDrop) ويرتبط بنفس البيانات.</p>
+      <input id="pairLink" dir="ltr" readonly value="${esc(link)}" aria-label="رابط الربط">
+      <div class="btn-row">${navigator.share ? '<button type="button" class="btn" data-x="share">📤 مشاركة</button>' : ''}<button type="button" class="btn ghost" data-x="copy">📋 نسخ الرابط</button></div>
+      <p class="warn-msg">🔐 أي أحد معه الرابط يقدر يشوف ويعدّل بيانات العائلة، فأرسله لأجهزتكم فقط.</p>`,
+    onMount(body) {
+      body.addEventListener('click', async (e) => {
+        const b = e.target.closest('[data-x]');
+        if (!b) return;
+        if (b.dataset.x === 'share') { try { await navigator.share({ title: 'تقييمي الأسبوعي — ربط جهاز', url: link }); } catch (_) { /* cancelled */ } }
+        else toast((await copyText(link)) ? '📋 تم نسخ رابط الربط' : 'انسخ الرابط من المربع');
+      });
+    },
+  });
+}
+function localSummary() {
+  const marks = sum(Object.values(S.aw).flatMap((w) => Object.values(w).flatMap((rows) => Object.values(rows).map((r) => r.filter(Boolean).length))));
+  const custom = stable(S.tasks) !== stable(defaultState().tasks) || S.accts.length > 1 || S.accts[0].name !== A1.name;
+  return { has: marks > 0 || Object.keys(S.claims).length > 0 || custom, text: `${S.accts.length} حساب، ${marks} علامة` };
+}
+async function startJoin(fid, host) {
+  if (sync && sync.fid === fid && sync.host === host) { toast('✓ هذا الجهاز مربوط بهذي العائلة من قبل'); return; }
+  const m = openModal({ title: '🔗 ربط هذا الجهاز', html: '<p class="join-msg" role="status">⏳ جاري الاتصال…</p><div class="join-act"></div>' });
+  const say = (html) => { $('.join-msg', m.body).innerHTML = html; };
+  let data;
+  try {
+    const res = await fetch(`https://${host}/families/${fid}.json`);
+    if (res.status === 401 || res.status === 403) throw new Error('denied');
+    if (!res.ok) throw new Error('http');
+    data = await res.json();
+  } catch (e) {
+    say(e.message === 'denied' ? '❌ قاعدة البيانات رفضت الوصول.' : '❌ ما قدرت أتصل — تأكد من الإنترنت وجرّب مرة ثانية.');
+    return;
+  }
+  let family = null;
+  try { if (isObj(data) && (data.cfg || data.accts)) family = fromRemote(data); } catch (_) { family = null; }
+  if (!family) { say('❌ ما لقينا بيانات بهذا الرابط — تأكد إنك نسخته كامل.'); return; }
+  const local = localSummary(), switching = sync ? '<br>⚠️ هذا الجهاز بينفصل عن العائلة اللي هو مربوط فيها الحين.' : '';
+  say(`✓ لقينا العائلة: ${esc(family.accts.map((a) => a.name).join('، '))}.${local.has ? `<br>على هذا الجهاز بيانات (${local.text}). وش نسوي فيها؟` : ''}${switching}`);
+  $('.join-act', m.body).innerHTML = local.has
+    ? '<div class="btn-row"><button type="button" class="btn" data-j="merge">🔗 ربط ودمج بيانات هذا الجهاز</button><button type="button" class="btn ghost" data-j="replace">ربط واستخدام بيانات العائلة فقط</button></div><p class="note">في الحالتين نحتفظ بنسخة من بيانات هذا الجهاز قبل الربط.</p>'
+    : '<div class="btn-row"><button type="button" class="btn" data-j="replace">🔗 ربط هذا الجهاز</button></div>';
+  m.body.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-j]');
+    if (b) { closeAllModals(); finishJoin(host, fid, data, family, b.dataset.j === 'merge'); }
+  });
+}
+function finishJoin(host, fid, data, family, merge) {
+  if (storageOK) lsSet(`${KEY}-before-sync`, JSON.stringify(S));
+  stopStream();
+  const r = merge ? mergeStates(family, S) : { s: family, amap: {} };
+  const cur = r.amap[P.cur] || P.cur;
+  S = r.s;
+  P.cur = acctById(cur) ? cur : 'a1';
+  savePrefs();
+  if (storageOK && !holdSave) saveFailed = !lsSet(KEY, JSON.stringify(S));
+  linkTo(host, fid, diffPaths(family, S)); // what only this device had goes up to the family
+  remoteTree = data;
+  toast(merge ? '✓ تم الربط ودمج بيانات هذا الجهاز' : '✓ تم ربط هذا الجهاز');
+}
+function unlinkDevice() {
+  stopStream();
+  sync = null; outbox = {}; remoteTree = null;
+  persistSync();
+  setSyncState('off');
+  renderAll();
+  toast('تم فصل هذا الجهاز — بياناته باقية عليه');
+}
+async function reupload() {
+  try {
+    const res = await fetch(famURL('?print=silent'), { method: 'PUT', body: JSON.stringify(toRemote(S)) });
+    if (!res.ok) throw new Error(String(res.status));
+    outbox = {};
+    persistSync();
+    startStream();
+    toast('⬆️ رجّعنا بيانات هذا الجهاز للعائلة');
+  } catch (_) { toast('❌ ما قدرت أرفع البيانات — جرّب مرة ثانية'); }
+}
+function checkJoinHash() {
+  const m = location.hash.match(/^#join=(.+)$/);
+  if (!m) return;
+  try { history.replaceState(null, '', location.href.split('#')[0]); } catch (_) { /* file:// */ }
+  const j = parseJoin(decodeURIComponent(m[1]));
+  if (j) startJoin(j.fid, j.host); else toast('⚠️ رابط الربط غير صحيح');
+}
+function syncLine() {
+  const [text, warn] = SYNC_TEXT[syncState] || SYNC_TEXT.connecting, n = Object.keys(outbox).length;
+  return [`${text}${n ? ` · بانتظار الإرسال: ${n}` : ''}`, warn];
+}
+function renderSync() {
+  const el = $('#syncCard'), sup = role === 'sup', n = Object.keys(outbox).length;
+  const key = `${role}|${sync ? sync.fid : ''}|${syncState}|${n}`;
+  if (key === syncCardKey) return;
+  syncCardKey = key;
+  if (sync) {
+    const [text, warn, short] = SYNC_TEXT[syncState] || SYNC_TEXT.connecting;
+    el.innerHTML = `<h2 class="card-title">🔄 ربط الأجهزة <span class="pill ${warn ? 'warn' : 'ok'}">${short}</span></h2>
+      <p class="muted sm">${text}${n ? ` · بانتظار الإرسال: ${n}` : ''}</p>
+      ${syncState === 'missing' && sup ? '<div class="btn-row"><button type="button" class="btn" data-act="syncReupload" data-fk="syncReupload">⬆️ رفع بيانات هذا الجهاز للعائلة</button></div>' : ''}
+      ${sup ? '<div class="btn-row"><button type="button" class="btn ghost" data-act="syncShare" data-fk="syncShare">📤 رابط ربط جهاز آخر</button><button type="button" class="btn ghost danger-t" data-act="syncUnlink" data-fk="syncUnlink">فصل هذا الجهاز</button></div>' : ''}`;
+    return;
+  }
+  el.innerHTML = `<h2 class="card-title">🔄 ربط الأجهزة</h2>
+    <p class="muted sm">اربط جهاز الطفل وجوال المشرف عشان تنعكس العلامات والاعتمادات فورًا على الجهازين.</p>
+    ${sup ? `<label class="fld"><span>رابط قاعدة بيانات Firebase</span><input id="syncUrl" dir="ltr" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://….firebasedatabase.app"></label>
+      <div class="btn-row"><button type="button" class="btn" data-act="syncCreate" data-fk="syncCreate">إنشاء ربط جديد من هذا الجهاز</button></div>
+      <details class="sub"><summary>📘 تجهيز قاعدة البيانات (مرة وحدة، مجانًا)</summary>
+        <ol class="steps">
+          <li>افتح <b><bdi class="nw">console.firebase.google.com</bdi></b> وسجّل دخول بحساب Google.</li>
+          <li>اضغط <b><bdi>Create a project</bdi></b> وسمّه مثلًا <b><bdi class="nw">weekly-grades</bdi></b> (تقدر تطفي <bdi>Google Analytics</bdi>).</li>
+          <li>من القائمة اختر <b><bdi>Build</bdi></b> ثم <b><bdi>Realtime Database</bdi></b> ثم <b><bdi>Create Database</bdi></b>. اختر الموقع <b><bdi>Belgium (europe-west1)</bdi></b> ثم <b><bdi>Start in locked mode</bdi></b>.</li>
+          <li>افتح تبويب <b><bdi>Rules</bdi></b>، امسح اللي فيه، والصق القواعد هذي، واضغط <b><bdi>Publish</bdi></b>:</li>
+        </ol>
+        <textarea readonly rows="9" aria-label="قواعد قاعدة البيانات">${esc(SYNC_RULES)}</textarea>
+        <div class="btn-row"><button type="button" class="btn ghost sm" data-act="syncRules" data-fk="syncRules">📋 نسخ القواعد</button></div>
+        <ol class="steps" start="5"><li>انسخ رابط قاعدة البيانات اللي فوق في صفحة <bdi>Realtime Database</bdi> (يبدأ بـ <bdi>https</bdi>)، والصقه في الخانة اللي فوق، واضغط «إنشاء ربط جديد».</li></ol>
+      </details>` : ''}
+    <label class="fld"><span>عندك رابط ربط؟ الصقه هنا</span><input id="syncJoin" dir="ltr" autocomplete="off" spellcheck="false" placeholder="…#join=…"></label>
+    <div class="btn-row"><button type="button" class="btn ghost" data-act="syncJoin" data-fk="syncJoin">🔗 ربط هذا الجهاز</button></div>
+    <p id="syncMsg" class="msg" role="alert"></p>`;
+}
+function initSync() {
+  loadSync();
+  if (sync) startStream(); else renderSync();
+  checkJoinHash();
+  window.addEventListener('hashchange', checkJoinHash);
+  window.addEventListener('online', () => { if (sync) startStream(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { hiddenAt = Date.now(); return; }
+    if (sync && (!stream || stream.readyState === EventSource.CLOSED || Date.now() - hiddenAt > 20000)) startStream();
+  });
+}
+Object.assign(ACT, {
+  syncCreate: (b) => createFamily(b),
+  syncJoin: () => { const j = parseJoin($('#syncJoin').value); if (j) startJoin(j.fid, j.host); else syncMsg('الرابط غير صحيح — انسخه كامل من جهاز المشرف.', true); },
+  syncShare: () => showPairing(),
+  syncUnlink: (b) => twoTap(b, 'متأكد؟ اضغط للفصل', unlinkDevice),
+  syncRules: async () => toast((await copyText(SYNC_RULES)) ? '📋 تم نسخ القواعد' : 'انسخ القواعد من المربع'),
+  syncReupload: () => reupload(),
+});
+
+/* ===================== 14. Boot ===================== */
 function onKey(e) {
   if (!$('#game').hidden) { Game.key(e); return; }
   const m = modals[modals.length - 1];
@@ -2573,6 +3066,7 @@ function tick() {
 }
 /** Another tab changed the data: reload it so the two tabs never overwrite each other. */
 function onStorage(e) {
+  if (e.key === SKEY) { loadSync(); if (sync) startStream(); else { stopStream(); setSyncState('off'); } return; }
   if (e.key !== null && e.key !== KEY && e.key !== PKEY) return;
   load(); applyPrefs(); renderAll(); renderBackup();
 }
@@ -2590,6 +3084,7 @@ function boot() {
   onMQ(mqDark, () => { if (P.mode === 'auto') applyTheme(); });
   onMQ(mqReduce, applyMotion);
   window.addEventListener('storage', onStorage);
+  initSync();
 }
 boot();
 </script>
